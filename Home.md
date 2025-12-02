@@ -1,7 +1,8 @@
 # 📚 Fitness API – Documentação
 
 API REST para registro e acompanhamento de atividades físicas, metas de hábito e métricas de treino (corrida, ciclismo e musculação).
-O foco é permitir que **cada usuário** gerencie seus próprios dados de treino com segurança usando **JWT**.
+
+O foco é permitir que **cada usuário** gerencie **apenas os seus próprios dados**, com segurança, usando **JWT** (access token + refresh token).
 
 ---
 
@@ -17,39 +18,51 @@ O foco é permitir que **cada usuário** gerencie seus próprios dados de treino
 
 ## 🧱 Arquitetura Geral
 
-Principais componentes:
+### App Django (backend)
 
-* **App Django** (backend):
+**Models principais**:
 
-  * Models:
+* `Usuario`
+* `Exercicio`
+* `SessaoAtividade`
+* `MetricasCorrida`
+* `MetricasCiclismo`
+* `SerieMusculacao`
+* `MetaHabito`
+* `MarcacaoHabito`
 
-    * `Usuario`
-    * `Exercicio`
-    * `SessaoAtividade`
-    * `MetricasCorrida`
-    * `MetricasCiclismo`
-    * `SerieMusculacao`
-    * `MetaHabito`
-    * `MarcacaoHabito`
-  * ViewSets / Views:
+> Obs.: os models usam `managed = False`, pois o schema é criado via SQL em `db/init/`.
 
-    * `ExercicioViewSet`
-    * `SessaoAtividadeViewSet`
-    * `MetricasCorridaViewSet`
-    * `MetricasCiclismoViewSet`
-    * `SerieMusculacaoViewSet`
-    * `MetaHabitoViewSet`
-    * `MarcacaoHabitoViewSet`
-    * `RegisterView`, `LoginView`, `RefreshTokenView`
-    * `MeView` (dados do usuário logado)
-    * `ChangePasswordView`
-    * `healthz` (health check)
-* **Banco PostgreSQL**:
+**Views / ViewSets**:
 
-  * Inicializado com script SQL em `./db/init`, incluindo:
+* Autenticação / usuário:
 
-    * criação das tabelas
-    * seed inicial de exercícios (`INSERT INTO exercicios ...`)
+  * `RegisterView`
+  * `LoginView`
+  * `RefreshTokenView`
+  * `MeView` (dados do usuário logado + update + delete)
+  * `ChangePasswordView`
+* Domínio:
+
+  * `ExercicioViewSet`
+  * `SessaoAtividadeViewSet`
+  * `MetricasCorridaViewSet`
+  * `MetricasCiclismoViewSet`
+  * `SerieMusculacaoViewSet`
+  * `MetaHabitoViewSet`
+  * `MarcacaoHabitoViewSet`
+  * `DashboardResumoView`
+* Outros:
+
+  * `UsuarioViewSet` (uso recomendado só para administração)
+  * `healthz` (health check simples)
+
+### Banco PostgreSQL
+
+* Inicializado com scripts SQL em `./db/init`:
+
+  * criação das tabelas
+  * seed inicial de exercícios (`INSERT INTO exercicios ...`)
 
 ---
 
@@ -62,7 +75,7 @@ Principais componentes:
 
 ### 2. Arquivo `.env`
 
-Na raiz do projeto (onde está o `docker-compose.yml`), criar um `.env` com algo nesse estilo:
+Na raiz do projeto (mesma pasta do `docker-compose.yml`), criar um `.env` semelhante a:
 
 ```env
 # Banco
@@ -86,15 +99,15 @@ JWT_ALGORITHM=HS256
 JWT_ACCESS_TOKEN_LIFETIME_MINUTES=60
 ```
 
-> Ajustar nomes conforme seu `settings.py`, se estiver diferente.
+> Ajustar nomes conforme o `settings.py`, se estiver diferente.
 
 ### 3. Subir containers
 
 ```bash
-# Derruba qualquer coisa antiga
+# Derruba qualquer coisa antiga (inclui volumes)
 docker compose down -v
 
-# Sobe o banco (aplica scripts de db/init automaticamente)
+# Sobe o banco (executa scripts de db/init na primeira vez)
 docker compose up -d db
 
 # Depois sobe o backend
@@ -103,60 +116,66 @@ docker compose up -d web
 
 Por padrão:
 
-* Backend disponível em: `http://localhost:8000/`
-* API em: `http://localhost:8000/api/`
-* Endpoints de autenticação em: `http://localhost:8000/auth/...`
+* Backend: `http://localhost:8000/`
+* API: `http://localhost:8000/api/`
+* Autenticação: `http://localhost:8000/auth/...`
+* Health check: `http://localhost:8000/healthz/`
 
 ### 4. Seed de exercícios
 
-O arquivo SQL em `./db/init` (por exemplo `schema.sql`) é montado no container em:
+O diretório `./db/init` é montado no container Postgres:
 
 ```yaml
 volumes:
   - ./db/init:/docker-entrypoint-initdb.d:ro
 ```
 
-O Postgres executa automaticamente esses arquivos **na primeira criação do volume**.
-Se você alterou o script e quer recriar tudo do zero:
+Os arquivos `.sql` são executados **apenas na primeira criação do volume**.
+
+Se precisar recriar do zero (incluindo seed):
 
 ```bash
 docker compose down -v
 docker compose up -d db
 ```
 
-Depois disso, a tabela `exercicios` já estará populada com os exercícios de musculação, e o endpoint `/api/exercicios/` retornará essa lista.
+Depois disso, a tabela `exercicios` estará populada e o endpoint `/api/exercicios/` retornará a lista de exercícios de musculação.
 
 ---
 
-## 🔐 Autenticação & Tokens
+## 🔐 Autenticação & Tokens (JWT)
 
 A API usa **JWT** com dois tipos de token:
 
 * **Access Token**
 
-  * Usado no header: `Authorization: Bearer <access_token>`
+  * Usado no header: `Authorization: Bearer <ACCESS_TOKEN>`
   * Duração configurável em `settings.JWT_ACCESS_TOKEN_LIFETIME_MINUTES` (ex.: 60 minutos)
+  * Assinado com `settings.JWT_SECRET_KEY` e `settings.JWT_ALGORITHM`
 * **Refresh Token**
 
   * Retornado junto com o access token em `/auth/login/` e `/auth/register/`
   * Duração fixa de **7 dias** (`REFRESH_TOKEN_LIFETIME_DAYS = 7`)
+  * Assinado com `settings.SECRET_KEY` (algoritmo `HS256`)
   * Usado para obter um **novo access token** em `/auth/refresh/`
 
-### Fluxo básico no front-end
+### Fluxo típico no front-end
 
-1. Usuário se registra ou faz login → recebe `access_token` + `refresh_token`.
+1. Usuário se registra ou faz login:
+
+   * recebe `access_token` + `refresh_token`.
 2. Front guarda:
 
-   * `access_token` (ex.: em memória / storage seguro)
-   * `refresh_token` (ex.: storage mais persistente, mas com cuidado)
+   * `access_token` (memória, storage seguro, etc.)
+   * `refresh_token` (storage mais persistente, com cuidado).
 3. Em cada requisição autenticada:
 
-   * Enviar: `Authorization: Bearer <access_token>`
-4. Se a API responder **401 Token expirado**:
+   * enviar `Authorization: Bearer <ACCESS_TOKEN>`.
+4. Se a API responder algo como **401 Token expirado**:
 
-   * Chamar `POST /auth/refresh/` com `refresh_token`
-   * Atualizar o `access_token`
-   * Repetir a requisição original
+   * chamar `POST /auth/refresh/` com o `refresh_token` atual
+   * atualizar o `access_token`
+   * repetir a requisição original, se necessário.
 
 ---
 
@@ -164,7 +183,7 @@ A API usa **JWT** com dois tipos de token:
 
 ### `POST /auth/register/`
 
-Cria um novo usuário e já devolve tokens.
+Cria um novo usuário e já devolve tokens (login automático).
 
 **Body exemplo:**
 
@@ -206,13 +225,17 @@ Realiza login e devolve tokens.
 }
 ```
 
-**Resposta (200):** igual à do register.
+**Resposta (200):** mesmo formato de `/auth/register/`.
+
+Erros possíveis:
+
+* `400` – `"Credenciais inválidas."`
 
 ---
 
 ### `POST /auth/refresh/`
 
-Gera um **novo `access_token`** a partir de um `refresh_token` válido.
+Gera um **novo access token** a partir de um `refresh_token` válido.
 
 **Body:**
 
@@ -230,12 +253,13 @@ Gera um **novo `access_token`** a partir de um `refresh_token` válido.
 }
 ```
 
-Erros possíveis:
+Erros possíveis (400):
 
-* `400` – `"Refresh token expirado."`
-* `400` – `"Refresh token inválido: ..."`
-* `400` – `"Tipo de token inválido para refresh."`
-* `400` – `"Usuário não encontrado para este refresh token."`
+* `"Refresh token expirado."`
+* `"Refresh token inválido: ..."`
+* `"Tipo de token inválido para refresh."`
+* `"Refresh token sem usuário associado."`
+* `"Usuário não encontrado para este refresh token."`
 
 ---
 
@@ -249,19 +273,37 @@ Retorna os dados do usuário autenticado.
 Authorization: Bearer <ACCESS_TOKEN>
 ```
 
+**Resposta (200):**
+
+```json
+{
+  "id": 1,
+  "nome": "Alisson",
+  "email": "alisson@example.com",
+  "criado_em": "2025-11-17T23:10:16.486971-03:00"
+}
+```
+
 ---
 
 ### `PATCH /auth/me/`  *(requer Bearer)*
 
-Atualiza dados do usuário logado (ex.: nome, talvez email, dependendo do serializer).
+Atualiza dados do usuário logado (nome e/ou email).
 
 **Body exemplo:**
 
 ```json
 {
-  "nome": "Novo Nome"
+  "nome": "Novo Nome",
+  "email": "novoemail@example.com"
 }
 ```
+
+Validações importantes:
+
+* Email não pode estar em uso por outro usuário (`"Este e-mail já está em uso por outro usuário."`).
+
+**Resposta (200):** usuário atualizado.
 
 ---
 
@@ -269,13 +311,15 @@ Atualiza dados do usuário logado (ex.: nome, talvez email, dependendo do serial
 
 Apaga a conta do usuário autenticado.
 
-Retorna `204 No Content`.
+**Resposta:**
+
+* `204 No Content` (sem corpo).
 
 ---
 
 ### `PATCH /auth/change-password/`  *(requer Bearer)*
 
-Troca de senha do usuário autenticado.
+Troca a senha do usuário autenticado.
 
 **Body:**
 
@@ -287,24 +331,67 @@ Troca de senha do usuário autenticado.
 }
 ```
 
-Valida:
+Validações:
 
-* senha atual correta
-* confirmação igual à nova senha
+* senha atual deve estar correta
+* nova senha **não pode** ser igual à atual
+* `nova_senha` e `nova_senha_confirmacao` devem coincidir
+
+Erros comuns:
+
+* `"A senha atual fornecida está incorreta. Não foi possível alterar a senha."`
+* `"A nova senha não pode ser igual à senha atual."`
+* `"As novas senhas não coincidem."`
+
+**Resposta (200):**
+
+```json
+{
+  "detail": "Senha alterada com sucesso"
+}
+```
+
+---
+
+## 👤 Usuários – Endpoint administrativo
+
+### `GET /api/usuarios/` (ModelViewSet completo)
+
+Existe um `UsuarioViewSet` registrado em `/api/usuarios/`. Por padrão ele expõe:
+
+* `GET /api/usuarios/`
+* `GET /api/usuarios/{id}/`
+* `POST`, `PUT`, `PATCH`, `DELETE` (CRUD completo)
+
+> ⚠️ **Recomendação:** este endpoint é mais voltado para uso administrativo. Em um ambiente de produção, o ideal é:
+>
+> * protegê-lo com permissão de admin (`IsAdminUser`), **ou**
+> * remover esse router e concentrar operações de conta em `/auth/me/`.
 
 ---
 
 ## 🏋️ Catálogo de Exercícios
 
+### Modelo: `Exercicio`
+
+Campos:
+
+* `id`
+* `nome`
+* `grupo_muscular`
+* `equipamento`
+
+---
+
 ### `GET /api/exercicios/`  *(requer Bearer)*
 
 Lista exercícios cadastrados (com seed inicial).
 
-**Query params opcionais:**
+**Query params:**
 
-* `search=` → busca por nome, grupo muscular ou equipamento.
+* `search=` → busca por `nome`, `grupo_muscular` ou `equipamento`.
 
-Exemplo:
+**Exemplo:**
 
 ```http
 GET /api/exercicios/?search=Peito
@@ -320,12 +407,24 @@ Authorization: Bearer <ACCESS_TOKEN>
     "nome": "Supino reto com barra",
     "grupo_muscular": "Peito",
     "equipamento": "Barra e banco"
-  },
-  ...
+  }
 ]
 ```
 
-> **Uso típico:** front usa essa lista para montar selects/autocomplete na criação de séries de musculação.
+> Uso típico: o front usa essa lista para montar selects/autocomplete na criação de séries de musculação.
+
+---
+
+### Outros métodos
+
+Como é um `ModelViewSet`, também existem:
+
+* `GET /api/exercicios/{id}/`
+* `POST /api/exercicios/`
+* `PUT/PATCH /api/exercicios/{id}/`
+* `DELETE /api/exercicios/{id}/`
+
+Na prática, costuma ser tratado como catálogo de leitura (**se quiser restringir edição, use permissões de admin**).
 
 ---
 
@@ -335,12 +434,20 @@ Authorization: Bearer <ACCESS_TOKEN>
 
 Campos principais:
 
-* `usuario` (automático, vem do token)
+* `usuario` – definido automaticamente pelo backend a partir do token
 * `modalidade`: `"corrida" | "ciclismo" | "musculacao"`
-* `inicio_em`: datetime
+* `inicio_em`: `datetime`
 * `duracao_seg`: inteiro ≥ 0 (opcional)
 * `calorias`: inteiro ≥ 0 (opcional)
 * `observacoes`: texto (opcional)
+* `criado_em`: `datetime` (preenchido automaticamente)
+
+Validações:
+
+* `duracao_seg` não pode ser negativa
+* `calorias` não podem ser negativas
+
+---
 
 ### `GET /api/sessoes-atividade/`  *(requer Bearer)*
 
@@ -351,8 +458,9 @@ Lista **somente** as sessões do usuário autenticado.
 * `modalidade=corrida|ciclismo|musculacao`
 * `inicio_em_inicio=AAAA-MM-DD`
 * `inicio_em_fim=AAAA-MM-DD`
+* `search=` → em `modalidade` e `observacoes` (via `SearchFilter` do DRF)
 
-Exemplo:
+**Exemplo:**
 
 ```http
 GET /api/sessoes-atividade/?modalidade=corrida&inicio_em_inicio=2025-11-01&inicio_em_fim=2025-11-30
@@ -377,62 +485,159 @@ Cria uma nova sessão para o usuário logado.
 }
 ```
 
-O campo `usuario` é ignorado no body e definido automaticamente pelo backend.
+O campo `usuario` é **ignorado** no body: o backend sempre usa `request.user`.
 
 ---
 
-### Regras de DELETE de sessão
+### `PUT/PATCH /api/sessoes-atividade/{id}/`  *(requer Bearer)*
 
-`DELETE /api/sessoes-atividade/{id}/`:
+Atualizam campos da sessão (mantendo o vínculo com o usuário logado).
 
-* **Bloqueia** a exclusão se existirem:
+As mesmas validações de criação são aplicadas (valores não negativos, etc.).
 
-  * métricas de corrida
-  * métricas de ciclismo
-  * séries de musculação
-  * marcações de hábito associadas
-* Retorna mensagem explicando que é necessário remover/ajustar esses dados antes.
+---
 
-Se não houver vínculos, exclui e retorna:
+### `DELETE /api/sessoes-atividade/{id}/`  *(requer Bearer)*
 
-```json
-{
-  "detail": "Sessão excluída com sucesso."
-}
-```
+Regras de negócio:
+
+* A exclusão é **bloqueada** se a sessão tiver:
+
+  * métricas de corrida associadas (`MetricasCorrida`)
+  * métricas de ciclismo associadas (`MetricasCiclismo`)
+  * séries de musculação associadas (`SerieMusculacao`)
+* A exclusão **NÃO é bloqueada** por marcações de hábito (`MarcacaoHabito`):
+
+  * qualquer marcação vinculada a essa sessão é apagada automaticamente.
+
+**Comportamento:**
+
+* Se houver métricas/séries associadas:
+
+  * retorna `400` com uma mensagem explicando que é necessário remover/ajustar esses dados antes.
+* Se não houver:
+
+  * apaga as marcações de hábito relacionadas
+  * apaga a sessão
+  * retorna:
+
+  ```json
+  {
+    "detail": "Sessão excluída com sucesso."
+  }
+  ```
+
+---
+
+### 💡 Comportamento automático (sessão → marcações de hábito)
+
+Sempre que uma sessão é **criada ou atualizada** (`POST`, `PUT`, `PATCH` em `/api/sessoes-atividade/`), a API:
+
+1. Descobre metas (`MetaHabito`) do usuário logado que:
+
+   * estão **ativas** (`ativo = true`)
+   * têm a mesma `modalidade` da sessão
+   * têm período (`data_inicio` / `data_fim`) que inclui a data de `inicio_em` da sessão
+2. Para cada meta encontrada, a API:
+
+   * cria uma `MarcacaoHabito` naquele dia, marcada como `concluido=true` e vinculada à sessão, **se ainda não existir**, ou
+   * atualiza uma marcação existente para `concluido=true` e associa a sessão, **se a marcação ainda não estava concluída ou não tinha sessão definida**.
+
+Isso permite que metas sejam cumpridas automaticamente quando o usuário registra treinos, sem precisar marcar manualmente todos os dias.
 
 ---
 
 ## 🏃 Métricas de Corrida
 
-### `POST /api/metricas-corrida/`  *(requer Bearer)*
+### Modelo: `MetricasCorrida`
 
 Campos:
 
-* `sessao`: ID de uma sessão **do usuário logado** e **modalidade = corrida**
-* `distancia_km`: número ≥ 0
+* `sessao`: ID de uma sessão **do usuário logado** com `modalidade = "corrida"` (OneToOne)
+* `distancia_km`: decimal ≥ 0
 * `ritmo_medio_seg_km`: inteiro ≥ 0 (segundos por km)
-* `fc_media`: inteiro (freq. cardíaca média)
+* `fc_media`: inteiro (frequência cardíaca média, opcional)
 
-**Regras de validação:**
+Validações adicionais:
 
-* sessão deve pertencer ao usuário autenticado
-* sessão deve ter `modalidade = corrida`
+* `sessao.usuario` deve ser igual ao usuário autenticado
+* `sessao.modalidade` deve ser `"corrida"`
+
+---
+
+### `GET /api/metricas-corrida/`  *(requer Bearer)*
+
+Retorna apenas métricas de corrida de sessões do usuário logado.
+
+---
+
+### `POST /api/metricas-corrida/`  *(requer Bearer)*
+
+Cria métricas para uma sessão de corrida do usuário.
+
+**Body exemplo:**
+
+```json
+{
+  "sessao": 1,
+  "distancia_km": 5.2,
+  "ritmo_medio_seg_km": 345,
+  "fc_media": 150
+}
+```
+
+---
+
+### `PUT/PATCH/DELETE /api/metricas-corrida/{sessao_id}/`  *(requer Bearer)*
+
+Atualizam ou removem as métricas da sessão informada, sempre garantindo que a sessão pertença ao usuário autenticado.
 
 ---
 
 ## 🚴 Métricas de Ciclismo
 
-### `POST /api/metricas-ciclismo/`  *(requer Bearer)*
+### Modelo: `MetricasCiclismo`
 
 Campos:
 
-* `sessao`: ID de sessão do usuário e `modalidade = ciclismo`
-* `distancia_km`: número ≥ 0
-* `velocidade_media_kmh`: número ≥ 0
-* `fc_media`: inteiro
+* `sessao`: ID de uma sessão do usuário logado com `modalidade = "ciclismo"` (OneToOne)
+* `distancia_km`: decimal ≥ 0
+* `velocidade_media_kmh`: decimal ≥ 0
+* `fc_media`: inteiro (opcional)
 
-Mesmas regras de validação de dono e modalidade.
+Validações:
+
+* `sessao.usuario` deve ser igual ao usuário logado
+* `sessao.modalidade` deve ser `"ciclismo"`
+
+---
+
+### `GET /api/metricas-ciclismo/`  *(requer Bearer)*
+
+Retorna apenas métricas de ciclismo de sessões do usuário autenticado.
+
+---
+
+### `POST /api/metricas-ciclismo/`  *(requer Bearer)*
+
+Cria métricas para uma sessão de ciclismo do usuário.
+
+**Body exemplo:**
+
+```json
+{
+  "sessao": 2,
+  "distancia_km": 25.0,
+  "velocidade_media_kmh": 27.3,
+  "fc_media": 140
+}
+```
+
+---
+
+### `PUT/PATCH/DELETE /api/metricas-ciclismo/{sessao_id}/`  *(requer Bearer)*
+
+Mesma ideia do endpoint de corrida, porém para ciclismo.
 
 ---
 
@@ -442,28 +647,74 @@ Mesmas regras de validação de dono e modalidade.
 
 Campos:
 
-* `sessao`: sessão do usuário, com `modalidade = musculacao`
+* `id`
+* `sessao`: sessão do usuário com `modalidade = "musculacao"`
 * `exercicio`: ID de um exercício do catálogo
-* `ordem_serie`: inteiro ≥ 1 (opcional na criação)
+* `ordem_serie`: inteiro ≥ 1 (opcional ao criar)
 * `repeticoes`: inteiro ≥ 0 (opcional)
-* `carga_kg`: número ≥ 0 (opcional)
+* `carga_kg`: decimal ≥ 0 (opcional)
 
-### Regras importantes
+Validações:
 
-* Se **não** for enviada `ordem_serie` no `POST`:
+* a sessão deve pertencer ao usuário autenticado
+* a sessão deve ter `modalidade = "musculacao"`
+* não pode haver duas séries com a mesma `sessao` e `ordem_serie`
+* `ordem_serie` deve ser ≥ 1 (quando informado)
 
-  * O backend calcula automaticamente a próxima ordem para aquela sessão (1, 2, 3, …).
-* Não pode haver duas séries com a **mesma sessão** e a **mesma ordem_serie**.
-* Ao excluir uma série, as ordens das demais são **reorganizadas** (1, 2, 3, …).
+### Comportamento automático da ordem
+
+* Se **não for enviada** `ordem_serie` no `POST`:
+
+  * o backend calcula automaticamente a próxima ordem para aquela sessão (`1, 2, 3, ...`).
+
+### Reordenação após DELETE
+
+Ao excluir uma série:
+
+* as séries restantes daquela sessão são reorganizadas com ordens consecutivas:
+
+  * `1, 2, 3, ...` (sem “buracos” de ordem).
+
+---
 
 ### `GET /api/series-musculacao/`  *(requer Bearer)*
 
-Retorna só séries de sessões do usuário logado.
+Retorna apenas séries de sessões que pertencem ao usuário logado.
 
-Filtros:
+**Filtros:**
 
 * `sessao_id=<id>`
 * `exercicio_id=<id>`
+* `search=` → nome do exercício (via `exercicio__nome`)
+
+---
+
+### `POST /api/series-musculacao/`  *(requer Bearer)*
+
+Cria uma série para uma sessão de musculação do usuário.
+
+**Body exemplo:**
+
+```json
+{
+  "sessao": 10,
+  "exercicio": 1,
+  "repeticoes": 12,
+  "carga_kg": 60
+}
+```
+
+> `ordem_serie` será atribuída automaticamente (`1`, depois `2`, etc).
+
+---
+
+### `PUT/PATCH/DELETE /api/series-musculacao/{id}/`  *(requer Bearer)*
+
+* Atualizam ou removem séries da sessão, sempre respeitando:
+
+  * dono da sessão
+  * modalidade musculação
+  * unicidade de `ordem_serie` dentro da sessão.
 
 ---
 
@@ -473,36 +724,131 @@ Filtros:
 
 Campos principais:
 
-* `usuario`: automático (user logado)
+* `id`
+* `usuario`: automático (usuário logado)
 * `titulo`: string
 * `modalidade`: `"corrida" | "ciclismo" | "musculacao"`
-* `data_inicio`: `DATE` obrigatório
-* `data_fim`: `DATE` opcional
-* Alvos opcionais (pelo menos **um** deve existir):
+* `data_inicio`: `DATE` (obrigatório)
+* `data_fim`: `DATE` (opcional)
+* Alvos possíveis (pelo menos **um** deve existir):
 
   * `frequencia_semana`
   * `distancia_meta_km`
   * `duracao_meta_min`
   * `sessoes_meta`
 * `ativo`: boolean (default `true`)
+* `criado_em`: datetime
 
 ### Regras de validação
 
-* `data_fim` **não pode ser anterior** a `data_inicio`
-* Pelo menos **um alvo** (`frequencia_semana`, `distancia_meta_km`, `duracao_meta_min` ou `sessoes_meta`) deve ser preenchido.
+* Campos numéricos não podem ser negativos.
+* `data_fim` **não pode ser anterior** a `data_inicio`.
+* Pelo menos um dos campos-alvo (`frequencia_semana`, `distancia_meta_km`, `duracao_meta_min`, `sessoes_meta`) deve ser preenchido.
 
-### Soft delete x hard delete
+---
+
+### `GET /api/metas-habito/`  *(requer Bearer)*
+
+Lista metas do usuário logado.
+
+**Comportamento padrão:**
+
+* sem query param → retorna **apenas metas ativas** (`ativo = true`).
+
+**Filtro:**
+
+* `ativo=false` ou `ativo=0` → retorna apenas metas **inativas**.
+
+---
+
+### `POST /api/metas-habito/`  *(requer Bearer)*
+
+Cria uma nova meta de hábito para o usuário autenticado.
+
+**Body exemplo:**
+
+```json
+{
+  "titulo": "Correr 3x por semana",
+  "modalidade": "corrida",
+  "data_inicio": "2025-11-01",
+  "frequencia_semana": 3
+}
+```
+
+---
+
+### `PUT/PATCH /api/metas-habito/{id}/`  *(requer Bearer)*
+
+Atualiza uma meta existente do usuário.
+
+Regra especial:
+
+* se a meta for atualizada com `ativo=true` e **não vier `data_fim` no payload**, o backend:
+
+  * mantém/força `data_fim = null`, reabrindo a meta.
+
+---
+
+### Soft delete x Hard delete (DELETE meta)
 
 `DELETE /api/metas-habito/{id}/`:
 
-* Se a meta **possui marcações (`marcacoes`)**:
+* Se a meta **possui marcações (`MarcacaoHabito`)**:
 
-  * Não é apagada.
-  * `ativo` é definido como `false`.
-  * Mensagem: meta **encerrada/desativada**.
-* Se **não possui marcações**:
+  * a meta **não é apagada**;
+  * `ativo` é definido como `false` (meta encerrada/desativada);
+  * mensagem: `"Meta encerrada (desativada), pois já possui um histórico de marcações."`.
+* Se a meta **não possui marcações**:
 
-  * É excluída permanentemente.
+  * é excluída permanentemente;
+  * mensagem: `"Meta permanentemente excluída, pois não possuía histórico."`.
+
+---
+
+### `PATCH /api/metas-habito/{id}/encerrar/`  *(requer Bearer)*
+
+Encerra uma meta sem deletá-la.
+
+Comportamento:
+
+* `ativo = false`
+* se `data_inicio` for `null` **ou** `hoje >= data_inicio`, então:
+
+  * `data_fim = hoje`
+
+Resposta (200): meta atualizada (usa `MetaHabitoSerializer`).
+
+---
+
+### `GET /api/metas-habito/{id}/historico/`  *(requer Bearer)*
+
+Retorna o histórico de marcações (`MarcacaoHabito`) da meta.
+
+**Query params opcionais:**
+
+* `data_inicio` (AAAA-MM-DD)
+* `data_fim` (AAAA-MM-DD)
+
+Resposta: lista de marcações ordenadas por data (usa `MarcacaoHabitoSerializer`).
+
+---
+
+### `GET /api/metas-habito/{id}/streaks/`  *(requer Bearer)*
+
+Calcula:
+
+* `streak_atual`: sequência atual de dias consecutivos com a meta concluída, considerando hoje e ontem.
+* `streak_maximo`: maior sequência histórica de dias consecutivos concluídos.
+
+**Resposta (200):**
+
+```json
+{
+  "streak_atual": 4,
+  "streak_maximo": 10
+}
+```
 
 ---
 
@@ -510,31 +856,111 @@ Campos principais:
 
 ### Modelo: `MarcacaoHabito`
 
-Campos principais:
+Campos:
 
-* `meta`: ID de uma meta **do próprio usuário**
-* `usuario`: automático (user logado)
-* `data`: dia da marcação
-* `sessao`: (opcional) vincula uma sessão de atividade à marcação
+* `id`
+* `meta`: ID de uma meta que **pertence ao usuário logado**
+* `usuario`: automático (usuário autenticado)
+* `data`: dia da marcação (`DATE`)
+* `sessao`: (opcional) sessão de atividade vinculada
 * `concluido`: boolean (default `true`)
+* `criado_em`: datetime
 
-### Regras de validação
+Validações:
 
-* `meta.usuario` deve ser o usuário logado.
-* Se houver `sessao`, ela também deve ser do usuário logado.
-* Existe restrição única `(meta, data)`:
+* `meta.usuario` deve ser o usuário autenticado.
+* Se `sessao` for informada, ela deve pertencer ao usuário autenticado.
+* Restrição de unicidade `(meta, data)`:
 
-  * Não é permitido ter duas marcações para a mesma meta no mesmo dia.
+  * não é permitido ter duas marcações para a mesma meta no mesmo dia.
+
+---
 
 ### `GET /api/marcacoes-habito/`  *(requer Bearer)*
 
-Lista apenas marcações do usuário autenticado.
+Lista apenas marcações do usuário logado.
 
-Filtros:
+**Filtros:**
 
 * `meta_id`
 * `data_inicio` (AAAA-MM-DD)
 * `data_fim` (AAAA-MM-DD)
+
+Datas inválidas retornam erro de validação (400).
+
+---
+
+### `POST /api/marcacoes-habito/`  *(requer Bearer)*
+
+Cria uma marcação de hábito manualmente.
+
+**Body exemplo:**
+
+```json
+{
+  "meta": 5,
+  "data": "2025-11-19",
+  "concluido": true
+}
+```
+
+Se for criado manualmente e depois o usuário registrar uma sessão naquela data (e modalidade compatível), o processo automático pode associar a `sessao` a essa marcação.
+
+---
+
+### `PUT/PATCH/DELETE /api/marcacoes-habito/{id}/`  *(requer Bearer)*
+
+Permitem editar ou remover marcações do próprio usuário, respeitando as validações acima.
+
+---
+
+## 📊 Resumo de Treinos – Dashboard
+
+### `GET /api/dashboard/resumo/`  *(requer Bearer)*
+
+Retorna um resumo agregado dos treinos do usuário autenticado em um período recente.
+
+**Query params:**
+
+* `dias` (opcional, inteiro):
+
+  * número de dias para trás a partir de agora.
+  * default: `30`
+  * se for menor que 1 ou inválido, também cai em `30`.
+
+**Exemplo:**
+
+```http
+GET /api/dashboard/resumo/?dias=7
+Authorization: Bearer <ACCESS_TOKEN>
+```
+
+**Resposta (200):**
+
+```json
+{
+  "periodo_dias": 7,
+  "total_sessoes": 5,
+  "duracao_total_segundos": 8400,
+  "calorias_totais": 2300,
+  "por_modalidade": {
+    "corrida": {
+      "sessoes": 3,
+      "distancia_total_km": 21.5,
+      "ritmo_medio": 340.2
+    },
+    "ciclismo": {
+      "sessoes": 1,
+      "distancia_total_km": 25.0,
+      "velocidade_media": 27.3
+    },
+    "musculacao": {
+      "sessoes": 1,
+      "series_totais": 18
+    }
+  }
+}
+```
 
 ---
 
@@ -542,50 +968,78 @@ Filtros:
 
 ### `GET /healthz/`
 
-Retorna:
+Endpoint simples para verificar se a aplicação está no ar.
+
+**Resposta (200):**
 
 ```json
 { "status": "ok" }
 ```
 
-Pode ser usado por orquestradores/monitores para verificar se a app está de pé.
+Usado por orquestradores/monitores (ex.: k8s, load balancer, etc.).
 
 ---
 
 ## ⚙️ Comportamento de Segurança / Escopo dos Dados
 
-* Todas as entidades “de usuário” (`SessaoAtividade`, `Metricas*`, `SerieMusculacao`, `MetaHabito`, `MarcacaoHabito`) são sempre filtradas para **o usuário autenticado** no `get_queryset`.
-* Validações nos serializers garantem que:
+* Todas as entidades ligadas ao usuário (`SessaoAtividade`, `MetricasCorrida`, `MetricasCiclismo`, `SerieMusculacao`, `MetaHabito`, `MarcacaoHabito`) são **sempre filtradas** para o **usuário autenticado** no `get_queryset`.
+* Os serializers fazem validações extras para garantir que:
 
-  * Usuário não consegue associar métricas nem séries a sessões de outros usuários.
-  * Usuário não consegue marcar hábitos que sejam de outra pessoa.
-* O catálogo de exercícios (`Exercicio`) é compartilhado, mas apenas listável – pensado para ser um **catálogo de leitura** usado pelo front.
+  * o usuário **não consegue**:
 
-> **Recomendação:** caso exista `UsuarioViewSet` exposto em `/api/usuarios/`, o ideal é:
->
-> * ou restringi-lo com `IsAdminUser`
-> * ou removê-lo do router e deixar toda a gestão do usuário via `/auth/me/`.
+    * registrar métricas (corrida/ciclismo) em sessões de outros usuários;
+    * criar séries de musculação em sessões de outros usuários;
+    * marcar hábitos (`MarcacaoHabito`) de metas que não são suas;
+    * vincular uma marcação a uma sessão que não é sua.
+* O catálogo de exercícios (`Exercicio`) é compartilhado, mas:
+
+  * requer autenticação para leitura;
+  * é pensado principalmente como **catálogo de leitura** utilizado pelo front.
+* Gestão de conta:
+
+  * endpoints voltados para o próprio usuário:
+
+    * `/auth/me/`
+    * `/auth/change-password/`
+    * `/auth/register/`
+    * `/auth/login/`
+  * endpoint `/api/usuarios/` existe, mas é recomendado uso só administrativo (restrito).
 
 ---
 
-## 🧪 Fluxos Comuns (exemplos)
+## 🧪 Fluxos Comuns
 
 ### 1. Criar sessão de corrida + métricas
 
-1. `POST /auth/login/` → obter `access_token`
-2. `POST /api/sessoes-atividade/`
+1. Login:
 
-   ```json
+   ```http
+   POST /auth/login/
+   ```
+
+2. Criar sessão:
+
+   ```http
+   POST /api/sessoes-atividade/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "modalidade": "corrida",
      "inicio_em": "2025-11-19T07:00:00Z",
      "duracao_seg": 1800,
-     "calorias": 280
+     "calorias": 280,
+     "observacoes": "Corrida leve na orla"
    }
    ```
-3. `POST /api/metricas-corrida/`
 
-   ```json
+3. Criar métricas da corrida:
+
+   ```http
+   POST /api/metricas-corrida/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "sessao": 1,
      "distancia_km": 5.2,
@@ -598,23 +1052,34 @@ Pode ser usado por orquestradores/monitores para verificar se a app está de pé
 
 ### 2. Criar sessão de musculação + séries
 
-1. `POST /api/sessoes-atividade/`
+1. Criar sessão:
 
-   ```json
+   ```http
+   POST /api/sessoes-atividade/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "modalidade": "musculacao",
      "inicio_em": "2025-11-19T18:30:00Z",
      "observacoes": "Treino de peito e tríceps"
    }
    ```
-2. Buscar exercícios:
+
+2. Buscar exercício:
 
    ```http
    GET /api/exercicios/?search=Supino
+   Authorization: Bearer <ACCESS_TOKEN>
    ```
-3. `POST /api/series-musculacao/`
 
-   ```json
+3. Criar série:
+
+   ```http
+   POST /api/series-musculacao/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "sessao": 10,
      "exercicio": 1,
@@ -623,15 +1088,19 @@ Pode ser usado por orquestradores/monitores para verificar se a app está de pé
    }
    ```
 
-   > `ordem_serie` será preenchido automaticamente (1, 2, 3…).
+   > `ordem_serie` será atribuída automaticamente (`1`, depois `2`, etc).
 
 ---
 
 ### 3. Criar meta de hábito + marcações
 
-1. `POST /api/metas-habito/`
+1. Criar meta:
 
-   ```json
+   ```http
+   POST /api/metas-habito/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "titulo": "Correr 3x por semana",
      "modalidade": "corrida",
@@ -640,12 +1109,49 @@ Pode ser usado por orquestradores/monitores para verificar se a app está de pé
    }
    ```
 
-2. `POST /api/marcacoes-habito/`
+2. Criar marcação manual (opcional):
 
-   ```json
+   ```http
+   POST /api/marcacoes-habito/
+   Authorization: Bearer <ACCESS_TOKEN>
+   Content-Type: application/json
+
    {
      "meta": 5,
      "data": "2025-11-19",
      "concluido": true
    }
    ```
+
+3. Registrar uma sessão de corrida na mesma data e modalidade:
+
+   * a API pode marcar a meta automaticamente como concluída naquele dia e vincular a `sessao`.
+
+---
+
+### 4. Atualizar dados do usuário e senha
+
+* Atualizar nome/email:
+
+  ```http
+  PATCH /auth/me/
+  Authorization: Bearer <ACCESS_TOKEN>
+
+  {
+    "nome": "Novo Nome",
+    "email": "novoemail@example.com"
+  }
+  ```
+
+* Trocar senha:
+
+  ```http
+  PATCH /auth/change-password/
+  Authorization: Bearer <ACCESS_TOKEN>
+
+  {
+    "senha_atual": "minhasenha123",
+    "nova_senha": "novaSenha456",
+    "nova_senha_confirmacao": "novaSenha456"
+  }
+  ```
